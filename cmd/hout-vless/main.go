@@ -120,6 +120,7 @@ func cmdServe(args []string) error {
 		"version", version,
 		"http", cfg.HTTP.Enabled,
 		"https", cfg.HTTPS.Enabled,
+		"auto_tls", cfg.HTTPS.AutoTLS,
 		"ws_path", cfg.Transports.WSPath,
 		"httpupgrade_path", cfg.Transports.HTTPUpgradePath,
 		"xhttp_path", cfg.Transports.XHTTPPath,
@@ -141,9 +142,12 @@ func cmdServe(args []string) error {
 func cmdInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	outPath := fs.String("o", "config.json", "output path for config.json")
-	domain := fs.String("domain", "", "domain name for Host header check and links (e.g. vpn.example.com)")
-	certFile := fs.String("cert", "", "TLS fullchain certificate path")
-	keyFile := fs.String("key", "", "TLS private key path")
+	domain := fs.String("domain", "", "domain name for Host header check, Auto-TLS, and links (e.g. vpn.example.com)")
+	autoTLS := fs.Bool("auto-tls", false, "enable automatic Let's Encrypt SSL (ACME HTTP-01 & TLS-ALPN-01)")
+	email := fs.String("email", "", "optional email for Let's Encrypt Auto-TLS notices")
+	cacheDir := fs.String("cache-dir", "/var/lib/hout-vless/certs", "cache directory for Auto-TLS certificates")
+	certFile := fs.String("cert", "", "manual TLS fullchain certificate path")
+	keyFile := fs.String("key", "", "manual TLS private key path")
 	selfSigned := fs.Bool("self-signed", false, "generate a self-signed TLS certificate next to config.json")
 	httpOnly := fs.Bool("http-only", false, "disable HTTPS listener until TLS certs are ready")
 	force := fs.Bool("force", false, "overwrite existing config file")
@@ -175,7 +179,19 @@ func cmdInit(args []string) error {
 		return err
 	}
 
-	if *selfSigned {
+	if *autoTLS {
+		if *domain == "" {
+			return errors.New("-domain is required when -auto-tls is enabled")
+		}
+		cfg.HTTPS.Enabled = true
+		cfg.HTTPS.AutoTLS = true
+		cfg.HTTPS.AutoEmail = *email
+		cfg.HTTPS.AutoDomains = []string{*domain}
+		cfg.HTTPS.AutoCacheDir = *cacheDir
+		cfg.HTTPS.CertFile = ""
+		cfg.HTTPS.KeyFile = ""
+		fmt.Printf("Enabled Let's Encrypt Auto-TLS for %s (cache: %s)\n", *domain, *cacheDir)
+	} else if *selfSigned {
 		certDir := filepath.Join(filepath.Dir(*outPath), "certs")
 		cfg.HTTPS.CertFile = filepath.Join(certDir, "fullchain.pem")
 		cfg.HTTPS.KeyFile = filepath.Join(certDir, "privkey.pem")
@@ -189,6 +205,11 @@ func cmdInit(args []string) error {
 			return err
 		}
 		fmt.Printf("Generated self-signed TLS cert:\n  cert: %s\n  key:  %s\n", cfg.HTTPS.CertFile, cfg.HTTPS.KeyFile)
+	}
+
+	cfg.ApplyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return err
 	}
 
 	if err := config.Save(*outPath, cfg); err != nil {

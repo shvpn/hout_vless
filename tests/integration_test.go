@@ -595,3 +595,71 @@ func TestDecoyHostCheckAuthAndStats(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoTLSConfigAndHTTPPassthrough(t *testing.T) {
+	uuidStr, err := config.GenerateUUID()
+	if err != nil {
+		t.Fatalf("generate uuid: %v", err)
+	}
+
+	// Reject IP address for auto_tls
+	badCfg := &config.Config{
+		HTTP:  config.HTTPConfig{Enabled: true, Listen: "127.0.0.1:0"},
+		HTTPS: config.HTTPSConfig{Enabled: true, Listen: "127.0.0.1:0", AutoTLS: true, AutoDomains: []string{"1.2.3.4"}},
+		Transports: config.TransportConfig{
+			WSPath: "/ws",
+		},
+		Users: []config.UserConfig{{Name: "u", UUID: uuidStr, Enabled: true}},
+	}
+	badCfg.ApplyDefaults()
+	if err := badCfg.Validate(); err == nil {
+		t.Fatal("expected validation error for IP in auto_tls_domains")
+	}
+
+	// Valid auto_tls config (deriving domain from transports.host) starts cleanly
+	// and keeps HTTP :80 decoy & VLESS working alongside autocert HTTP-01 handler.
+	cacheDir := filepath.Join(t.TempDir(), "acme-cache")
+	cfg := &config.Config{
+		LogLevel: "error",
+		HTTP:     config.HTTPConfig{Enabled: true, Listen: "127.0.0.1:0"},
+		HTTPS: config.HTTPSConfig{
+			Enabled:      true,
+			Listen:       "127.0.0.1:0",
+			AutoTLS:      true,
+			AutoCacheDir: cacheDir,
+		},
+		Transports: config.TransportConfig{
+			Host:   "vpn.example.com",
+			WSPath: "/ws",
+		},
+		Decoy: config.DecoyConfig{Mode: "static", Title: "AutoTLS Decoy"},
+		Users: []config.UserConfig{{Name: "u", UUID: uuidStr, Enabled: true}},
+	}
+	cfg.ApplyDefaults()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid auto_tls config rejected: %v", err)
+	}
+
+	srv, err := server.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("server.New with auto_tls: %v", err)
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatalf("server.Start with auto_tls: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}()
+
+	resp, err := http.Get("http://" + srv.HTTPAddr() + "/")
+	if err != nil {
+		t.Fatalf("http get with auto_tls: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "AutoTLS Decoy") {
+		t.Fatalf("expected decoy passthrough on HTTP with Auto-TLS, got %d %q", resp.StatusCode, string(body))
+	}
+}

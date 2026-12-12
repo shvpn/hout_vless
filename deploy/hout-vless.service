@@ -21,6 +21,10 @@ NoNewPrivileges=true
 # High connection limits
 LimitNOFILE=1048576
 
+# Persistent writable state directory for Let's Encrypt Auto-TLS certs (/var/lib/hout-vless)
+StateDirectory=hout-vless
+StateDirectoryMode=0700
+
 # Filesystem & kernel hardening
 ProtectSystem=strict
 ProtectHome=true

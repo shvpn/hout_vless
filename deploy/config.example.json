@@ -9,8 +9,12 @@
   "https": {
     "enabled": true,
     "listen": ":443",
-    "cert_file": "/etc/hout-vless/certs/fullchain.pem",
-    "key_file": "/etc/hout-vless/certs/privkey.pem"
+    "auto_tls": true,
+    "auto_tls_email": "admin@example.com",
+    "auto_tls_domains": [
+      "vpn.example.com"
+    ],
+    "auto_tls_cache_dir": "/var/lib/hout-vless/certs"
   },
   "transports": {
     "host": "vpn.example.com",

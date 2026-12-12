@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 )
@@ -30,10 +31,14 @@ type HTTPConfig struct {
 
 // HTTPSConfig configures the HTTP+TLS listener (typically port 443).
 type HTTPSConfig struct {
-	Enabled  bool   `json:"enabled"`
-	Listen   string `json:"listen"`
-	CertFile string `json:"cert_file"`
-	KeyFile  string `json:"key_file"`
+	Enabled      bool     `json:"enabled"`
+	Listen       string   `json:"listen"`
+	AutoTLS      bool     `json:"auto_tls,omitempty"`           // Automatically obtain & renew Let's Encrypt certs via ACME
+	AutoEmail    string   `json:"auto_tls_email,omitempty"`     // Optional ACME account email for expiry notices
+	AutoDomains  []string `json:"auto_tls_domains,omitempty"`   // Domains to sign (defaults to transports.host if empty)
+	AutoCacheDir string   `json:"auto_tls_cache_dir,omitempty"` // Directory to persist ACME certs (default: /var/lib/hout-vless/certs)
+	CertFile     string   `json:"cert_file,omitempty"`          // Manual cert path (used when auto_tls is false)
+	KeyFile      string   `json:"key_file,omitempty"`           // Manual key path (used when auto_tls is false)
 }
 
 // TransportConfig configures the VLESS over HTTP/HTTP+TLS transport paths and host check.
@@ -152,6 +157,14 @@ func (c *Config) ApplyDefaults() {
 	if c.HTTPS.Enabled && c.HTTPS.Listen == "" {
 		c.HTTPS.Listen = ":443"
 	}
+	if c.HTTPS.AutoTLS {
+		if c.HTTPS.AutoCacheDir == "" {
+			c.HTTPS.AutoCacheDir = "/var/lib/hout-vless/certs"
+		}
+		for i := range c.HTTPS.AutoDomains {
+			c.HTTPS.AutoDomains[i] = strings.ToLower(strings.TrimSpace(c.HTTPS.AutoDomains[i]))
+		}
+	}
 	if c.Transports.DialTimeoutSec <= 0 {
 		c.Transports.DialTimeoutSec = 10
 	}
@@ -176,8 +189,18 @@ func (c *Config) Validate() error {
 		return errors.New("at least one of http.enabled or https.enabled must be true")
 	}
 	if c.HTTPS.Enabled {
-		if c.HTTPS.CertFile == "" || c.HTTPS.KeyFile == "" {
-			return errors.New("https.cert_file and https.key_file are required when https is enabled")
+		if c.HTTPS.AutoTLS {
+			domains := c.EffectiveAutoTLSDomains()
+			if len(domains) == 0 {
+				return errors.New("https.auto_tls requires at least one domain in https.auto_tls_domains or transports.host")
+			}
+			for _, d := range domains {
+				if net.ParseIP(d) != nil {
+					return fmt.Errorf("https.auto_tls domain %q must be a DNS hostname, not an IP address", d)
+				}
+			}
+		} else if c.HTTPS.CertFile == "" || c.HTTPS.KeyFile == "" {
+			return errors.New("https.cert_file and https.key_file are required when https is enabled and auto_tls is false")
 		}
 	}
 	if c.Transports.WSPath == "" && c.Transports.HTTPUpgradePath == "" && c.Transports.XHTTPPath == "" {
@@ -236,6 +259,30 @@ func GenerateUUID() (string, error) {
 	b[6] = (b[6] & 0x0f) | 0x40 // version 4
 	b[8] = (b[8] & 0x3f) | 0x80 // variant RFC 4122
 	return FormatUUID(b), nil
+}
+
+// EffectiveAutoTLSDomains returns the deduplicated list of domains for ACME Auto-TLS.
+func (c *Config) EffectiveAutoTLSDomains() []string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(d string) {
+		d = strings.ToLower(strings.TrimSpace(d))
+		if d == "" {
+			return
+		}
+		if _, ok := seen[d]; ok {
+			return
+		}
+		seen[d] = struct{}{}
+		out = append(out, d)
+	}
+	for _, d := range c.HTTPS.AutoDomains {
+		add(d)
+	}
+	if len(out) == 0 && c.Transports.Host != "" {
+		add(c.Transports.Host)
+	}
+	return out
 }
 
 func normalizePath(p string) string {

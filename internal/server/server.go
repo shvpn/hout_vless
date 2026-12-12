@@ -20,6 +20,9 @@ import (
 	"hout-vless/internal/config"
 	"hout-vless/internal/transport"
 	"hout-vless/internal/vless"
+
+	"golang.org/x/crypto/acme"
+	"golang.org/x/crypto/acme/autocert"
 )
 
 // Server coordinates the HTTP (:80), HTTP+TLS (:443), and optional local admin listeners.
@@ -31,6 +34,7 @@ type Server struct {
 	xhttpManager *transport.XHTTPManager
 	decoyHandler http.Handler
 	certReloader *CertReloader
+	autocertMgr  *autocert.Manager
 	logger       *slog.Logger
 	startedAt    time.Time
 
@@ -79,10 +83,25 @@ func New(cfg *config.Config, logger *slog.Logger) (*Server, error) {
 	}
 
 	var reloader *CertReloader
+	var acmeMgr *autocert.Manager
 	if cfg.HTTPS.Enabled {
-		reloader, err = NewCertReloader(cfg.HTTPS.CertFile, cfg.HTTPS.KeyFile, logger)
-		if err != nil {
-			return nil, fmt.Errorf("init HTTPS TLS certificate: %w", err)
+		if cfg.HTTPS.AutoTLS {
+			if err := os.MkdirAll(cfg.HTTPS.AutoCacheDir, 0o700); err != nil {
+				return nil, fmt.Errorf("create auto_tls cache dir %q: %w", cfg.HTTPS.AutoCacheDir, err)
+			}
+			domains := cfg.EffectiveAutoTLSDomains()
+			acmeMgr = &autocert.Manager{
+				Prompt:     autocert.AcceptTOS,
+				HostPolicy: autocert.HostWhitelist(domains...),
+				Cache:      autocert.DirCache(cfg.HTTPS.AutoCacheDir),
+				Email:      cfg.HTTPS.AutoEmail,
+			}
+			logger.Info("Let's Encrypt Auto-TLS enabled", "domains", domains, "cache_dir", cfg.HTTPS.AutoCacheDir)
+		} else {
+			reloader, err = NewCertReloader(cfg.HTTPS.CertFile, cfg.HTTPS.KeyFile, logger)
+			if err != nil {
+				return nil, fmt.Errorf("init HTTPS TLS certificate: %w", err)
+			}
 		}
 	}
 
@@ -93,6 +112,7 @@ func New(cfg *config.Config, logger *slog.Logger) (*Server, error) {
 		vlessHandler: vh,
 		decoyHandler: decoy,
 		certReloader: reloader,
+		autocertMgr:  acmeMgr,
 		logger:       logger,
 		startedAt:    time.Now(),
 		baseCtx:      baseCtx,
@@ -156,6 +176,7 @@ func (s *Server) Start() error {
 	s.mu.RLock()
 	cfg := s.cfg
 	reloader := s.certReloader
+	acmeMgr := s.autocertMgr
 	s.mu.RUnlock()
 
 	if cfg.HTTP.Enabled {
@@ -164,8 +185,16 @@ func (s *Server) Start() error {
 			return fmt.Errorf("listen http %q: %w", cfg.HTTP.Listen, err)
 		}
 		s.httpLn = ln
+		var httpHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.serveRequest(w, r, false)
+		})
+		if acmeMgr != nil {
+			// Intercept /.well-known/acme-challenge/ for Let's Encrypt HTTP-01 while
+			// passing all other traffic (VLESS over HTTP & decoy) to httpHandler.
+			httpHandler = acmeMgr.HTTPHandler(httpHandler)
+		}
 		s.httpSrv = &http.Server{
-			Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.serveRequest(w, r, false) }),
+			Handler:           httpHandler,
 			ReadHeaderTimeout: 15 * time.Second,
 			BaseContext:       func(net.Listener) context.Context { return s.baseCtx },
 		}
@@ -183,10 +212,19 @@ func (s *Server) Start() error {
 			_ = s.Shutdown(context.Background())
 			return fmt.Errorf("listen https %q: %w", cfg.HTTPS.Listen, err)
 		}
-		tlsCfg := &tls.Config{
-			MinVersion:     tls.VersionTLS12,
-			GetCertificate: reloader.GetCertificate,
-			NextProtos:     []string{"h2", "http/1.1"},
+		var tlsCfg *tls.Config
+		if acmeMgr != nil {
+			tlsCfg = &tls.Config{
+				MinVersion:     tls.VersionTLS12,
+				GetCertificate: acmeMgr.GetCertificate,
+				NextProtos:     []string{"h2", "http/1.1", acme.ALPNProto},
+			}
+		} else {
+			tlsCfg = &tls.Config{
+				MinVersion:     tls.VersionTLS12,
+				GetCertificate: reloader.GetCertificate,
+				NextProtos:     []string{"h2", "http/1.1"},
+			}
 		}
 		tlsLn := tls.NewListener(rawLn, tlsCfg)
 		s.httpsLn = tlsLn

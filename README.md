@@ -1,24 +1,41 @@
 # hout-vless
 
-A lightweight, **zero-dependency** single-binary **VLESS** server written from scratch in Go, supporting **VLESS over HTTP (`:80`)** and **VLESS over HTTP+TLS (`:443`)** with **WebSocket**, **HTTPUpgrade**, and **XHTTP (SplitHTTP)** transports — built for bare-metal Linux VPS + `systemd`.
+A lightweight, single-binary **VLESS** server written from scratch in Go, supporting **VLESS over HTTP (`:80`)** and **VLESS over HTTP+TLS (`:443`)** with **WebSocket**, **HTTPUpgrade**, **XHTTP (SplitHTTP)**, and **built-in automatic Let's Encrypt SSL (Auto-TLS)** — built for bare-metal Linux VPS + `systemd`.
 
-No Xray-core, no Docker, no SQLite, no heavy web panel — just one small static binary (~7–8 MB) and a single JSON config file.
+No Xray-core, no Docker, no Certbot, no SQLite, no heavy web panel — just one small static binary and a single JSON config file.
 
 ## Features
 
 - **VLESS v0 Protocol**: TCP & framed UDP relay with per-user UUID auth, optional GB traffic caps, and live upload/download stats.
+- **Built-in Automatic SSL (Let's Encrypt Auto-TLS)**:
+  - Automatically obtains and renews trusted Let's Encrypt certificates via ACME **HTTP-01** (`:80`) and **TLS-ALPN-01** (`:443`), cached in `/var/lib/hout-vless/certs`.
+  - Also supports manual/custom certificates (Cloudflare Origin, Certbot, or self-signed) with automatic file hot-reloading.
 - **HTTP (`:80`) & HTTP+TLS (`:443`) Listeners**:
   - **WebSocket (`ws`)**: RFC 6455 with `?ed=2048` early-data (`Sec-WebSocket-Protocol`) support; works directly or behind Cloudflare/CDN.
   - **HTTPUpgrade (`httpupgrade`)**: Raw TCP upgrade (`101 Switching Protocols`) with zero WebSocket framing/masking overhead.
   - **XHTTP / SplitHTTP (`xhttp`)**: Supports `stream-one` (HTTP/1.1 & HTTP/2 full-duplex POST), `stream-up`, and `packet-up` (ordered sequenced POST + GET downlink).
 - **Decoy Camouflage**: Non-matching paths or wrong `Host` headers receive a normal static site or reverse-proxied upstream site.
-- **Zero-Downtime TLS & Config Reload**:
-  - Automatic TLS certificate hot-reloading when Certbot / `acme.sh` renews certs on disk.
-  - Built-in `/.well-known/acme-challenge/` webroot handler on port 80 so Let's Encrypt renewals work without stopping the server.
-  - Hot-reload users and config via `systemctl reload hout-vless` (`SIGHUP`) or `hout-vless reload`.
+- **Zero-Downtime Reload**: Hot-reload users and config via `systemctl reload hout-vless` (`SIGHUP`) or `hout-vless reload`.
 - **Hardened `systemd` Setup**: Runs as an unprivileged `hout-vless` system user using `CAP_NET_BIND_SERVICE` to bind ports 80 and 443 without root privileges.
 
-## Build (Cross-Compile for Linux VPS)
+## Quick Install on Linux VPS (Automatic Let's Encrypt SSL)
+
+Make sure your domain's DNS `A`/`AAAA` record points to your VPS IP and ports `80`/`443` are open, then run:
+
+```bash
+git clone https://github.com/shvpn/hout_vless.git
+cd hout_vless
+sudo ./scripts/install.sh --domain vpn.example.com --email you@example.com
+```
+
+That's it — `hout-vless` will:
+1. Build and install `/usr/local/bin/hout-vless` (or pass `--binary ./dist/hout-vless-linux-amd64` if Go is not installed on the VPS).
+2. Enable **Auto-TLS** for `vpn.example.com` — the first TLS connection (or ACME check) automatically signs a trusted Let's Encrypt certificate and auto-renews it before expiry.
+3. Start the hardened `systemd` service and print your ready-to-import `vless://` links.
+
+> **Testing without a domain / behind Cloudflare Origin Cert?** Pass `--self-signed` to `install.sh`, or set `"auto_tls": false` with `"cert_file"` & `"key_file"` in `/etc/hout-vless/config.json`.
+
+## Cross-Compile Static Linux Binaries
 
 From Windows (PowerShell) or macOS/Linux:
 
@@ -37,39 +54,6 @@ Or on Linux/macOS with `make`:
 ```bash
 make build-linux-amd64
 make build-linux-arm64
-```
-
-## Quick Install on Linux VPS (systemd)
-
-1. Copy the repository (or prebuilt binary + `deploy/` + `scripts/`) to your VPS, then run:
-
-```bash
-sudo ./scripts/install.sh --domain vpn.example.com --binary ./dist/hout-vless-linux-amd64
-```
-
-*(If Go is installed on the VPS, omit `--binary` to build from source on the server.)*
-
-2. Issue a real Let's Encrypt TLS certificate **without stopping `hout-vless`** (uses the built-in port-80 ACME webroot):
-
-```bash
-sudo certbot certonly --webroot -w /var/www/acme -d vpn.example.com
-```
-
-3. Point `/etc/hout-vless/config.json` at the Let's Encrypt certificate (or symlink/copy them into `/etc/hout-vless/certs/` with a Certbot deploy hook so the `hout-vless` user can read them):
-
-```bash
-sudo install -o hout-vless -g hout-vless -m 0644 /etc/letsencrypt/live/vpn.example.com/fullchain.pem /etc/hout-vless/certs/fullchain.pem
-sudo install -o hout-vless -g hout-vless -m 0600 /etc/letsencrypt/live/vpn.example.com/privkey.pem /etc/hout-vless/certs/privkey.pem
-sudo systemctl reload hout-vless
-```
-
-Add a one-line Certbot deploy hook at `/etc/letsencrypt/renewal-hooks/deploy/hout-vless.sh` to automate renewals:
-
-```bash
-#!/usr/bin/env bash
-install -o hout-vless -g hout-vless -m 0644 /etc/letsencrypt/live/vpn.example.com/fullchain.pem /etc/hout-vless/certs/fullchain.pem
-install -o hout-vless -g hout-vless -m 0600 /etc/letsencrypt/live/vpn.example.com/privkey.pem /etc/hout-vless/certs/privkey.pem
-systemctl reload hout-vless
 ```
 
 ## CLI Management
@@ -112,5 +96,5 @@ The generated `vless://` links work directly in **v2rayN**, **v2rayNG**, **Hiddi
 
 ```bash
 sudo ./scripts/uninstall.sh          # keeps /etc/hout-vless config
-sudo ./scripts/uninstall.sh --purge  # removes everything including config & user
+sudo ./scripts/uninstall.sh --purge  # removes everything including config, certs & user
 ```
