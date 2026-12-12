@@ -22,22 +22,27 @@ No Xray-core, no Docker, no Certbot, no SQLite, no heavy web panel — just one 
 - **Zero-Downtime Reload**: Hot-reload users and config via `systemctl reload hout-vless` (`SIGHUP`) or `hout-vless reload`.
 - **Hardened `systemd` Setup**: Runs as an unprivileged `hout-vless` system user using `CAP_NET_BIND_SERVICE` to bind ports 80 and 443 without root privileges.
 
-## Quick Install on Linux VPS (Automatic Let's Encrypt SSL)
+## One-Command Install on Linux VPS (Ubuntu / Debian / CentOS / Rocky / Fedora)
 
 Make sure your domain's DNS `A`/`AAAA` record points to your VPS IP and ports `80`/`443` are open, then run:
 
 ```bash
-git clone https://github.com/shvpn/hout_vless.git
-cd hout_vless
-sudo ./scripts/install.sh --domain vpn.example.com --email you@example.com
+curl -Ls https://raw.githubusercontent.com/shvpn/hout_vless/main/install.sh | sudo bash
 ```
 
-That's it — `hout-vless` will:
-1. Build and install `/usr/local/bin/hout-vless` (or pass `--binary ./dist/hout-vless-linux-amd64` if Go is not installed on the VPS).
-2. Enable **Auto-TLS** for `vpn.example.com` — the first TLS connection (or ACME check) automatically signs a trusted Let's Encrypt certificate and auto-renews it before expiry.
-3. Start the hardened `systemd` service and print your ready-to-import `vless://` links.
+Or non-interactively with flags:
 
-> **Testing without a domain / behind Cloudflare Origin Cert?** Pass `--self-signed` to `install.sh`, or set `"auto_tls": false` with `"cert_file"` & `"key_file"` in `/etc/hout-vless/config.json`.
+```bash
+curl -Ls https://raw.githubusercontent.com/shvpn/hout_vless/main/install.sh | \
+  sudo bash -s -- --domain vpn.example.com --email you@example.com
+```
+
+The installer automatically:
+1. Detects your distro & CPU architecture (`amd64` / `arm64`), installs missing base tools & Go if needed, and compiles/installs `/usr/local/bin/hout-vless`.
+2. Prompts interactively for your domain & TLS mode (or uses your flags), enabling **Auto-TLS (Let's Encrypt)** out of the box when a domain is provided.
+3. Opens UFW/firewalld ports `80`/`443`, applies Linux **TCP BBR + Fast Open** network tuning, installs the hardened `systemd` service, and prints your ready-to-import `vless://` links.
+
+> **Upgrading?** Re-run the exact same `curl` command — it keeps your existing `/etc/hout-vless/config.json` and users untouched while upgrading the binary and service.
 
 ## Cross-Compile Static Linux Binaries
 
