@@ -1,0 +1,19 @@
+# Compiled binaries
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+/hout-vless
+
+# Local runtime configs & TLS keys
+/config.json
+/certs/
+*.pem
+*.key
+
+# Editor & OS files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

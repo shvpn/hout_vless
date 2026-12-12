@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Bare-metal Linux VPS installer for hout-vless (systemd, unprivileged user + CAP_NET_BIND_SERVICE)
+# Usage:
+#   sudo ./scripts/install.sh --domain vpn.example.com [--binary ./dist/hout-vless-linux-amd64] [--self-signed]
+
+BIN_DEST="/usr/local/bin/hout-vless"
+CFG_DIR="/etc/hout-vless"
+CFG_FILE="${CFG_DIR}/config.json"
+ACME_DIR="/var/www/acme"
+SERVICE_DEST="/etc/systemd/system/hout-vless.service"
+SERVICE_USER="hout-vless"
+
+DOMAIN=""
+PREBUILT_BIN=""
+SELF_SIGNED=false
+HTTP_ONLY=false
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --domain)
+      DOMAIN="$2"; shift 2 ;;
+    --binary)
+      PREBUILT_BIN="$2"; shift 2 ;;
+    --self-signed)
+      SELF_SIGNED=true; shift ;;
+    --http-only)
+      HTTP_ONLY=true; shift ;;
+    -h|--help)
+      echo "Usage: sudo $0 [--domain vpn.example.com] [--binary /path/to/hout-vless] [--self-signed] [--http-only]"
+      exit 0 ;;
+    *)
+      echo "Unknown option: $1" >&2; exit 1 ;;
+  esac
+done
+
+if [[ $EUID -ne 0 ]]; then
+  echo "Please run as root (e.g. sudo $0 ...)" >&2
+  exit 1
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+echo "==> Installing hout-vless binary..."
+if [[ -n "$PREBUILT_BIN" ]]; then
+  install -m 0755 "$PREBUILT_BIN" "$BIN_DEST"
+else
+  if ! command -v go >/dev/null 2>&1; then
+    echo "Go is not installed and --binary was not provided." >&2
+    echo "Either build on your workstation (make build-linux-amd64) and pass --binary, or install Go 1.22+." >&2
+    exit 1
+  fi
+  (cd "$REPO_ROOT" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$BIN_DEST" ./cmd/hout-vless)
+  chmod 0755 "$BIN_DEST"
+fi
+
+echo "==> Creating system user and directories..."
+if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
+  useradd --system --no-create-home --shell /usr/sbin/nologin "$SERVICE_USER"
+fi
+mkdir -p "$CFG_DIR/certs" "$ACME_DIR"
+
+if [[ ! -f "$CFG_FILE" ]]; then
+  echo "==> Generating initial config at $CFG_FILE..."
+  INIT_ARGS=(-o "$CFG_FILE")
+  [[ -n "$DOMAIN" ]] && INIT_ARGS+=(-domain "$DOMAIN")
+  if [[ "$SELF_SIGNED" == true ]]; then
+    INIT_ARGS+=(-self-signed)
+  elif [[ "$HTTP_ONLY" == true ]]; then
+    INIT_ARGS+=(-http-only)
+  elif [[ ! -f "$CFG_DIR/certs/fullchain.pem" ]]; then
+    echo "    No TLS certificate found yet; generating temporary self-signed cert."
+    echo "    (You can replace it with Let's Encrypt later using certbot --webroot -w $ACME_DIR)"
+    INIT_ARGS+=(-self-signed)
+  fi
+  "$BIN_DEST" init "${INIT_ARGS[@]}"
+else
+  echo "==> Keeping existing config at $CFG_FILE"
+fi
+
+chown -R "${SERVICE_USER}:${SERVICE_USER}" "$CFG_DIR"
+chmod 0750 "$CFG_DIR"
+chmod 0640 "$CFG_FILE"
+chmod 0600 "$CFG_DIR/certs/privkey.pem" 2>/dev/null || true
+
+echo "==> Installing hardened systemd unit..."
+install -m 0644 "${REPO_ROOT}/deploy/hout-vless.service" "$SERVICE_DEST"
+systemctl daemon-reload
+systemctl enable --now hout-vless.service
+
+echo ""
+echo "==> hout-vless is running!"
+systemctl --no-pager --full status hout-vless.service || true
+
+echo ""
+echo "==> Client VLESS links:"
+if [[ -n "$DOMAIN" ]]; then
+  "$BIN_DEST" links -c "$CFG_FILE" -host "$DOMAIN"
+else
+  "$BIN_DEST" links -c "$CFG_FILE"
+fi

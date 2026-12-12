@@ -1,0 +1,36 @@
+{
+  "log_level": "info",
+  "admin_listen": "127.0.0.1:10085",
+  "http": {
+    "enabled": true,
+    "listen": ":80",
+    "acme_webroot": "/var/www/acme"
+  },
+  "https": {
+    "enabled": true,
+    "listen": ":443",
+    "cert_file": "/etc/hout-vless/certs/fullchain.pem",
+    "key_file": "/etc/hout-vless/certs/privkey.pem"
+  },
+  "transports": {
+    "host": "vpn.example.com",
+    "ws_path": "/ws",
+    "httpupgrade_path": "/upgrade",
+    "xhttp_path": "/xhttp",
+    "allow_udp": true,
+    "dial_timeout_sec": 10,
+    "idle_timeout_sec": 300
+  },
+  "decoy": {
+    "mode": "static",
+    "title": "Welcome"
+  },
+  "users": [
+    {
+      "name": "default",
+      "uuid": "00000000-0000-4000-8000-000000000000",
+      "enabled": true,
+      "traffic_limit_gb": 0
+    }
+  ]
+}
