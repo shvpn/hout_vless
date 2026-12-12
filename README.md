@@ -14,6 +14,10 @@ No Xray-core, no Docker, no Certbot, no SQLite, no heavy web panel — just one 
   - **WebSocket (`ws`)**: RFC 6455 with `?ed=2048` early-data (`Sec-WebSocket-Protocol`) support; works directly or behind Cloudflare/CDN.
   - **HTTPUpgrade (`httpupgrade`)**: Raw TCP upgrade (`101 Switching Protocols`) with zero WebSocket framing/masking overhead.
   - **XHTTP / SplitHTTP (`xhttp`)**: Supports `stream-one` (HTTP/1.1 & HTTP/2 full-duplex POST), `stream-up`, and `packet-up` (ordered sequenced POST + GET downlink).
+- **Low-Latency & High-Throughput Tuning**:
+  - Pooled 32 KiB / 64 KiB relay buffers (`sync.Pool`) to minimize GC pauses across concurrent clients.
+  - Coalesced single-record WebSocket framing + automatic `?ed=2048` early-data links (saves 1 RTT on connect).
+  - `TCP_NODELAY`, 0-RTT VLESS response header coalescing, and automatic Linux **TCP BBR + Fast Open + `tcp_slow_start_after_idle=0`** tuning in `install.sh` (pass `--no-tune` to opt out).
 - **Decoy Camouflage**: Non-matching paths or wrong `Host` headers receive a normal static site or reverse-proxied upstream site.
 - **Zero-Downtime Reload**: Hot-reload users and config via `systemctl reload hout-vless` (`SIGHUP`) or `hout-vless reload`.
 - **Hardened `systemd` Setup**: Runs as an unprivileged `hout-vless` system user using `CAP_NET_BIND_SERVICE` to bind ports 80 and 443 without root privileges.

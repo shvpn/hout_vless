@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"hout-vless/internal/config"
 )
@@ -79,7 +80,13 @@ func buildLink(u config.UserConfig, serverAddr, port, hostHeader, netType, path 
 	q.Set("encryption", "none")
 	q.Set("type", netType)
 	q.Set("host", hostHeader)
-	q.Set("path", path)
+	linkPath := path
+	if netType == "ws" && !strings.Contains(linkPath, "?") {
+		// Enable 0-RTT early data in Sec-WebSocket-Protocol (supported by v2rayN, v2rayNG,
+		// Shadowrocket, V2Box, Streisand, Hiddify, Sing-box, Nekoray; ignored safely if unused).
+		linkPath += "?ed=2048"
+	}
+	q.Set("path", linkPath)
 
 	security := "none"
 	schemeLabel := "http"

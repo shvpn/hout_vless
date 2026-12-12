@@ -18,6 +18,7 @@ EMAIL=""
 PREBUILT_BIN=""
 SELF_SIGNED=false
 HTTP_ONLY=false
+TUNE_KERNEL=true
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -31,8 +32,10 @@ while [[ $# -gt 0 ]]; do
       SELF_SIGNED=true; shift ;;
     --http-only)
       HTTP_ONLY=true; shift ;;
+    --no-tune)
+      TUNE_KERNEL=false; shift ;;
     -h|--help)
-      echo "Usage: sudo $0 [--domain vpn.example.com] [--email you@example.com] [--binary /path/to/hout-vless] [--self-signed] [--http-only]"
+      echo "Usage: sudo $0 [--domain vpn.example.com] [--email you@example.com] [--binary /path/to/hout-vless] [--self-signed] [--http-only] [--no-tune]"
       exit 0 ;;
     *)
       echo "Unknown option: $1" >&2; exit 1 ;;
@@ -92,6 +95,25 @@ chmod 0750 "$CFG_DIR"
 chmod 0700 "$STATE_DIR" "$STATE_DIR/certs"
 chmod 0640 "$CFG_FILE"
 chmod 0600 "$CFG_DIR/certs/privkey.pem" 2>/dev/null || true
+
+if [[ "$TUNE_KERNEL" == true ]]; then
+  echo "==> Applying low-latency Linux TCP tuning (BBR, Fast Open, socket buffers)..."
+  modprobe tcp_bbr 2>/dev/null || true
+  cat >/etc/sysctl.d/99-hout-vless-network.conf <<'EOF'
+# Managed by hout-vless: lower latency and higher throughput for all clients
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+net.ipv4.tcp_fastopen = 3
+net.ipv4.tcp_slow_start_after_idle = 0
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.ipv4.tcp_rmem = 4096 87380 16777216
+net.ipv4.tcp_wmem = 4096 65536 16777216
+net.ipv4.tcp_mtu_probing = 1
+EOF
+  sysctl -p /etc/sysctl.d/99-hout-vless-network.conf >/dev/null 2>&1 || \
+    echo "    (Some sysctl settings were skipped by container/kernel limits; continuing.)"
+fi
 
 echo "==> Installing hardened systemd unit..."
 install -m 0644 "${REPO_ROOT}/deploy/hout-vless.service" "$SERVICE_DEST"

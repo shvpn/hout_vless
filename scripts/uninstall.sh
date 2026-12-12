@@ -20,8 +20,9 @@ echo "==> Removing binary..."
 rm -f /usr/local/bin/hout-vless
 
 if [[ "$PURGE" == true ]]; then
-  echo "==> Purging /etc/hout-vless, /var/lib/hout-vless, and system user..."
-  rm -rf /etc/hout-vless /var/lib/hout-vless
+  echo "==> Purging /etc/hout-vless, /var/lib/hout-vless, sysctl tuning, and system user..."
+  rm -rf /etc/hout-vless /var/lib/hout-vless /etc/sysctl.d/99-hout-vless-network.conf
+  sysctl --system >/dev/null 2>&1 || true
   userdel hout-vless 2>/dev/null || true
 else
   echo "==> Config preserved at /etc/hout-vless (pass --purge to remove it)."

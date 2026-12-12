@@ -11,6 +11,21 @@ import (
 	"time"
 )
 
+var (
+	tcpBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 32*1024)
+			return &b
+		},
+	}
+	udpBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, MaxUDPPacketSize)
+			return &b
+		},
+	}
+)
+
 // HandlerConfig holds runtime timeouts and policy settings for VLESS sessions.
 type HandlerConfig struct {
 	AllowUDP    bool
@@ -164,7 +179,9 @@ func (h *Handler) relayTCP(ctx context.Context, client io.ReadWriteCloser, hdr *
 	// Uplink: client -> target
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, 32*1024)
+		bufPtr := tcpBufPool.Get().(*[]byte)
+		defer tcpBufPool.Put(bufPtr)
+		buf := *bufPtr
 		for {
 			if cfg.IdleTimeout > 0 {
 				if rd, ok := client.(readDeadliner); ok {
@@ -195,7 +212,9 @@ func (h *Handler) relayTCP(ctx context.Context, client io.ReadWriteCloser, hdr *
 	}()
 
 	// Downlink: target -> client (prepends VLESS response header [0x00, 0x00] on first write)
-	buf := make([]byte, 32*1024)
+	bufPtr := tcpBufPool.Get().(*[]byte)
+	defer tcpBufPool.Put(bufPtr)
+	buf := *bufPtr
 	for {
 		if cfg.IdleTimeout > 0 {
 			_ = target.SetReadDeadline(time.Now().Add(cfg.IdleTimeout))
@@ -252,7 +271,9 @@ func (h *Handler) relayUDP(ctx context.Context, client io.ReadWriteCloser, hdr *
 	// Uplink: VLESS framed UDP packets from client -> target UDP socket
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, MaxUDPPacketSize)
+		bufPtr := udpBufPool.Get().(*[]byte)
+		defer udpBufPool.Put(bufPtr)
+		buf := *bufPtr
 		for {
 			if rd, ok := client.(readDeadliner); ok {
 				_ = rd.SetReadDeadline(time.Now().Add(udpIdle))
@@ -275,7 +296,9 @@ func (h *Handler) relayUDP(ctx context.Context, client io.ReadWriteCloser, hdr *
 	}()
 
 	// Downlink: UDP datagrams from target -> VLESS framed UDP packets to client
-	buf := make([]byte, MaxUDPPacketSize)
+	bufPtr := udpBufPool.Get().(*[]byte)
+	defer udpBufPool.Put(bufPtr)
+	buf := *bufPtr
 	for {
 		_ = target.SetReadDeadline(time.Now().Add(udpIdle))
 		n, rerr := target.Read(buf)

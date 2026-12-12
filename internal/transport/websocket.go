@@ -26,7 +26,15 @@ const (
 	wsOpPong         byte = 0xA
 
 	maxWSFramePayload = 4 * 1024 * 1024 // 4 MiB safety cap per frame
+	wsFramePoolSize   = 32*1024 + 16
 )
+
+var wsFrameBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, wsFramePoolSize)
+		return &b
+	},
+}
 
 // IsWebSocketUpgrade reports whether r is a standard RFC 6455 WebSocket upgrade request.
 func IsWebSocketUpgrade(r *http.Request) bool {
@@ -236,32 +244,47 @@ func (c *WSConn) writeFrame(opcode byte, payload []byte) error {
 		return net.ErrClosed
 	}
 
-	var hdr [10]byte
-	hdr[0] = 0x80 | opcode // FIN=1
 	n := len(payload)
 	hdrLen := 2
 	switch {
 	case n < 126:
-		hdr[1] = byte(n)
 	case n <= 65535:
-		hdr[1] = 126
-		binary.BigEndian.PutUint16(hdr[2:4], uint16(n))
 		hdrLen = 4
 	default:
-		hdr[1] = 127
-		binary.BigEndian.PutUint64(hdr[2:10], uint64(n))
 		hdrLen = 10
 	}
 
-	if _, err := c.conn.Write(hdr[:hdrLen]); err != nil {
-		return err
+	totalLen := hdrLen + n
+	var frame []byte
+	var pooled *[]byte
+	if totalLen <= wsFramePoolSize {
+		pooled = wsFrameBufPool.Get().(*[]byte)
+		frame = (*pooled)[:totalLen]
+	} else {
+		frame = make([]byte, totalLen)
+	}
+	if pooled != nil {
+		defer wsFrameBufPool.Put(pooled)
+	}
+
+	frame[0] = 0x80 | opcode // FIN=1
+	switch hdrLen {
+	case 2:
+		frame[1] = byte(n)
+	case 4:
+		frame[1] = 126
+		binary.BigEndian.PutUint16(frame[2:4], uint16(n))
+	default:
+		frame[1] = 127
+		binary.BigEndian.PutUint64(frame[2:10], uint64(n))
 	}
 	if n > 0 {
-		if _, err := c.conn.Write(payload); err != nil {
-			return err
-		}
+		copy(frame[hdrLen:], payload)
 	}
-	return nil
+
+	// Single Write call emits header + payload in one TLS record / TCP write.
+	_, err := c.conn.Write(frame)
+	return err
 }
 
 // Close closes the WebSocket connection cleanly.
